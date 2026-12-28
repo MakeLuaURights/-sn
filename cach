@@ -1,0 +1,135 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+
+local NOCLIP_DURATION = 0.5
+
+local noclipEndTime = 0
+local isNoclipping = false
+local steppedConnection = nil
+local heartbeatConnection = nil
+local originalCollisions = {}
+
+-- Вычисляем высоту от центра корня персонажа до земли (для R6 и R15)
+local function getHeightToGround(character, humanoid, rootPart)
+	if humanoid.RigType == Enum.HumanoidRigType.R15 then
+		return humanoid.HipHeight + (rootPart.Size.Y * 0.5)
+	else
+		local leftLeg = character:FindFirstChild("Left Leg")
+		local legHeight = leftLeg and leftLeg.Size.Y or 2
+		return humanoid.HipHeight + (rootPart.Size.Y * 0.5) + legHeight
+	end
+end
+
+-- Принудительное отключение коллизий у всех частей тела
+local function disableCharacterCollisions(character)
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			if originalCollisions[obj] == nil then
+				originalCollisions[obj] = obj.CanCollide
+			end
+			if obj.CanCollide then
+				obj.CanCollide = false
+			end
+		end
+	end
+end
+
+-- Полное отключение ноуклипа и возврат исходных коллизий
+local function stopNoclip()
+	isNoclipping = false
+
+	if steppedConnection then
+		steppedConnection:Disconnect()
+		steppedConnection = nil
+	end
+
+	if heartbeatConnection then
+		heartbeatConnection:Disconnect()
+		heartbeatConnection = nil
+	end
+
+	for part, canCollide in pairs(originalCollisions) do
+		if part and part.Parent then
+			part.CanCollide = canCollide
+		end
+	end
+	table.clear(originalCollisions)
+end
+
+-- Включение ноуклипа
+local function startNoclip()
+	noclipEndTime = os.clock() + NOCLIP_DURATION
+
+	if isNoclipping then
+		return
+	end
+
+	local character = player.Character
+	if not character then return end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local rootPart = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+	if not humanoid or not rootPart or humanoid.Health <= 0 then return end
+
+	isNoclipping = true
+	disableCharacterCollisions(character)
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { character }
+	rayParams.RespectCanCollide = true
+
+	-- Stepped срабатывает прямо перед расчётом физики
+	steppedConnection = RunService.Stepped:Connect(function()
+		if os.clock() >= noclipEndTime or not character.Parent or humanoid.Health <= 0 then
+			stopNoclip()
+			return
+		end
+
+		disableCharacterCollisions(character)
+
+		-- Защита от проваливания сквозь пол и ступеньки (не мешает, если лезешь по лестнице-стремянке)
+		if humanoid:GetState() ~= Enum.HumanoidStateType.Climbing then
+			local targetHeight = getHeightToGround(character, humanoid, rootPart)
+			-- Пускаем луч чуть выше центра персонажа, чтобы не игнорировать тонкие ступеньки
+			local rayOrigin = rootPart.Position + Vector3.new(0, 1.5, 0)
+			local rayResult = workspace:Raycast(rayOrigin, Vector3.new(0, -(targetHeight + 1.85), 0), rayParams)
+
+			if rayResult then
+				local desiredY = rayResult.Position.Y + targetHeight
+				local vel = rootPart.AssemblyLinearVelocity
+
+				if vel.Y < 0 and rootPart.Position.Y <= desiredY + 0.15 then
+					rootPart.AssemblyLinearVelocity = Vector3.new(vel.X, 0, vel.Z)
+					if rootPart.Position.Y < desiredY then
+						local diff = desiredY - rootPart.Position.Y
+						if diff < 2 then
+							rootPart.CFrame = rootPart.CFrame + Vector3.new(0, diff, 0)
+						end
+					end
+				end
+			end
+		end
+	end)
+
+	-- Heartbeat срабатывает сразу после физики, чтобы другие скрипты игры не вернули коллизию
+	heartbeatConnection = RunService.Heartbeat:Connect(function()
+		if isNoclipping and character.Parent then
+			disableCharacterCollisions(character)
+		end
+	end)
+end
+
+player.CharacterRemoving:Connect(stopNoclip)
+
+-- Активация по нажатию клавиши F (или русской А)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+
+	if input.KeyCode == Enum.KeyCode.F then
+		startNoclip()
+	end
+end)
