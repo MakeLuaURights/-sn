@@ -1,0 +1,234 @@
+-- LocalScript (поместить в StarterPlayerScripts)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local UserGameSettings = UserSettings():GetService("UserGameSettings")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- === НАСТРОЙКИ ===
+local FREEZE_TIME = 0.15              -- Длительность заморозки в наклоне (сек)
+local SPIN_TIME = 0.30                -- Длительность вертолета (сек)
+local SPIN_SPEED_DEG = 5400           -- Скорость вращения (град/сек)
+local TILT_ANGLE = math.rad(-40)      -- Угол наклона вперед
+local JUMP_BOOST = 120                -- Сила высокого прыжка
+local COOLDOWN = 0.8                  -- Задержка между нажатиями (сек)
+local REQUIRE_WALL = false            -- true = срабатывает только вплотную к стене
+local DEFAULT_KEY = Enum.KeyCode.Backslash -- Клавиша по умолчанию (\)
+-- =================
+
+local currentKey = DEFAULT_KEY
+local isBinding = false
+local isRunning = false
+local isOverriding = false
+local isSpinning = false
+local lastUse = 0
+
+local currentAngle = 0
+local savedRotationType = Enum.RotationType.MovementRelative
+local savedAutoRotate = true
+
+-- === МИНИМАЛИСТИЧНЫЙ ТЕКСТ СПРАВА СНИЗУ ===
+for _, oldName in ipairs({ "HHJ_MobileGui", "HHJ_PCGui" }) do
+	local old = playerGui:FindFirstChild(oldName)
+	if old then old:Destroy() end
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "HHJ_PCGui"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+local bindLabel = Instance.new("TextButton")
+bindLabel.Name = "HHJBindLabel"
+bindLabel.AnchorPoint = Vector2.new(1, 1)
+bindLabel.Position = UDim2.new(1, -16, 1, -16)
+bindLabel.AutomaticSize = Enum.AutomaticSize.XY
+bindLabel.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+bindLabel.BackgroundTransparency = 0.35
+bindLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+bindLabel.Font = Enum.Font.GothamBold
+bindLabel.TextSize = 14
+bindLabel.AutoButtonColor = false
+bindLabel.Parent = screenGui
+
+local padding = Instance.new("UIPadding")
+padding.PaddingLeft = UDim.new(0, 10)
+padding.PaddingRight = UDim.new(0, 10)
+padding.PaddingTop = UDim.new(0, 6)
+padding.PaddingBottom = UDim.new(0, 6)
+padding.Parent = bindLabel
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = bindLabel
+
+local function getKeyDisplayName(keyCode)
+	local str = UserInputService:GetStringForKeyCode(keyCode)
+	if str ~= "" then
+		return str
+	end
+	return keyCode.Name
+end
+
+local function updateBindText()
+	if isBinding then
+		bindLabel.Text = "Нажмите любую клавишу..."
+		bindLabel.TextColor3 = Color3.fromRGB(255, 210, 80)
+	elseif isRunning then
+		bindLabel.Text = "HHJ: [" .. getKeyDisplayName(currentKey) .. "]"
+		bindLabel.TextColor3 = Color3.fromRGB(80, 220, 120)
+	else
+		bindLabel.Text = "HHJ: [" .. getKeyDisplayName(currentKey) .. "]"
+		bindLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+	end
+end
+
+updateBindText()
+
+bindLabel.MouseButton1Click:Connect(function()
+	isBinding = not isBinding
+	updateBindText()
+end)
+
+-- === ЛОГИКА HHJ ===
+local function isNearWall(character, hrp)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { character }
+
+	return workspace:Raycast(hrp.Position, hrp.CFrame.LookVector * 3, params) ~= nil
+end
+
+local function stopOverride()
+	if not isRunning and not isOverriding then return end
+
+	local wasOverriding = isOverriding
+	isOverriding = false
+	isSpinning = false
+	isRunning = false
+	updateBindText()
+
+	if wasOverriding then
+		UserGameSettings.RotationType = savedRotationType
+	end
+
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+
+	if hrp then
+		hrp.Anchored = false
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		if wasOverriding then
+			hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, currentAngle, 0)
+		end
+	end
+	if humanoid and wasOverriding then
+		humanoid.AutoRotate = savedAutoRotate
+	end
+end
+
+local function performHHJ()
+	if isRunning then return end
+	if os.clock() - lastUse < COOLDOWN then return end
+
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	if not (hrp and humanoid and humanoid.Health > 0) then return end
+
+	if REQUIRE_WALL and not isNearWall(char, hrp) then
+		return
+	end
+
+	isRunning = true
+	lastUse = os.clock()
+	updateBindText()
+
+	savedRotationType = UserGameSettings.RotationType
+	savedAutoRotate = humanoid.AutoRotate
+
+	-- Шаг 1: Прыжок
+	humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+	task.wait(0.03)
+
+	if not (hrp.Parent and humanoid.Parent and humanoid.Health > 0) then
+		stopOverride()
+		return
+	end
+
+	local savedVelocity = hrp.AssemblyLinearVelocity
+	local _, y, _ = hrp.CFrame:ToOrientation()
+	currentAngle = y
+
+	-- Шаг 2: Заморозка в наклоне
+	UserGameSettings.RotationType = Enum.RotationType.MovementRelative
+	humanoid.AutoRotate = false
+	isOverriding = true
+	isSpinning = false
+
+	hrp.Anchored = true
+	hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, currentAngle, 0) * CFrame.Angles(TILT_ANGLE, 0, 0)
+	task.wait(FREEZE_TIME)
+
+	if not (hrp.Parent and humanoid.Parent and humanoid.Health > 0) then
+		stopOverride()
+		return
+	end
+
+	-- Шаг 3: Разморозка, высокий прыжок и "вертолет"
+	hrp.Anchored = false
+	hrp.AssemblyLinearVelocity = Vector3.new(savedVelocity.X, JUMP_BOOST, savedVelocity.Z)
+	isSpinning = true
+
+	task.wait(SPIN_TIME)
+	stopOverride()
+end
+
+-- Одиночный RenderStepped (поверх Shiftlock)
+RunService.RenderStepped:Connect(function(dt)
+	if not isOverriding then return end
+
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+
+	if hrp and humanoid and humanoid.Health > 0 then
+		UserGameSettings.RotationType = Enum.RotationType.MovementRelative
+		humanoid.AutoRotate = false
+
+		if isSpinning then
+			currentAngle = (currentAngle + math.rad(SPIN_SPEED_DEG) * dt) % (math.pi * 2)
+		end
+
+		hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, currentAngle, 0) * CFrame.Angles(TILT_ANGLE, 0, 0)
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	else
+		stopOverride()
+	end
+end)
+
+player.CharacterAdded:Connect(stopOverride)
+
+-- === УПРАВЛЕНИЕ С КЛАВИАТУРЫ ===
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if isBinding then
+		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
+			if input.KeyCode ~= Enum.KeyCode.Escape then
+				currentKey = input.KeyCode
+			end
+			isBinding = false
+			updateBindText()
+		end
+		return
+	end
+
+	if gameProcessed then return end
+
+	if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == currentKey then
+		task.spawn(performHHJ)
+	end
+end)
