@@ -1,11 +1,14 @@
--- LocalScript (поместить в StarterPlayerScripts)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local UserGameSettings = UserSettings():GetService("UserGameSettings")
+local CoreGui = game:GetService("CoreGui")
 
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
+
+local UserGameSettings = nil
+pcall(function()
+	UserGameSettings = UserSettings():GetService("UserGameSettings")
+end)
 
 -- === НАСТРОЙКИ ===
 local FREEZE_TIME = 0.15              -- Длительность заморозки в наклоне (сек)
@@ -15,7 +18,7 @@ local TILT_ANGLE = math.rad(-40)      -- Угол наклона вперед
 local JUMP_BOOST = 120                -- Сила высокого прыжка
 local COOLDOWN = 0.8                  -- Задержка между нажатиями (сек)
 local REQUIRE_WALL = false            -- true = срабатывает только вплотную к стене
-local DEFAULT_KEY = Enum.KeyCode.Backslash -- Клавиша по умолчанию (\)
+local DEFAULT_KEY = Enum.KeyCode.RightBracket -- Клавиша по умолчанию (\)
 -- =================
 
 local currentKey = DEFAULT_KEY
@@ -29,25 +32,57 @@ local currentAngle = 0
 local savedRotationType = Enum.RotationType.MovementRelative
 local savedAutoRotate = true
 
--- === МИНИМАЛИСТИЧНЫЙ ТЕКСТ СПРАВА СНИЗУ ===
-for _, oldName in ipairs({ "HHJ_MobileGui", "HHJ_PCGui" }) do
-	local old = playerGui:FindFirstChild(oldName)
-	if old then old:Destroy() end
+local function safeSetRotationType(rotType)
+	if not UserGameSettings then return end
+	pcall(function()
+		UserGameSettings.RotationType = rotType
+	end)
 end
 
+-- === ИНТЕРФЕЙС (безопасное размещение) ===
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "HHJ_PCGui"
 screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 999999
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-screenGui.Parent = playerGui
+
+local parented = false
+if typeof(gethui) == "function" then
+	parented = pcall(function()
+		local hui = gethui()
+		for _, n in ipairs({ "HHJ_MobileGui", "HHJ_PCGui" }) do
+			local old = hui:FindFirstChild(n)
+			if old then old:Destroy() end
+		end
+		screenGui.Parent = hui
+	end)
+end
+if not parented then
+	parented = pcall(function()
+		for _, n in ipairs({ "HHJ_MobileGui", "HHJ_PCGui" }) do
+			local old = CoreGui:FindFirstChild(n)
+			if old then old:Destroy() end
+		end
+		screenGui.Parent = CoreGui
+	end)
+end
+if not parented then
+	local pg = player:WaitForChild("PlayerGui")
+	for _, n in ipairs({ "HHJ_MobileGui", "HHJ_PCGui" }) do
+		local old = pg:FindFirstChild(n)
+		if old then old:Destroy() end
+	end
+	screenGui.Parent = pg
+end
 
 local bindLabel = Instance.new("TextButton")
 bindLabel.Name = "HHJBindLabel"
 bindLabel.AnchorPoint = Vector2.new(1, 1)
-bindLabel.Position = UDim2.new(1, -16, 1, -16)
-bindLabel.AutomaticSize = Enum.AutomaticSize.XY
+bindLabel.Position = UDim2.new(1, -20, 1, -20)
+bindLabel.Size = UDim2.fromOffset(110, 30)
+bindLabel.AutomaticSize = Enum.AutomaticSize.X
 bindLabel.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
-bindLabel.BackgroundTransparency = 0.35
+bindLabel.BackgroundTransparency = 0.25
 bindLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 bindLabel.Font = Enum.Font.GothamBold
 bindLabel.TextSize = 14
@@ -55,10 +90,8 @@ bindLabel.AutoButtonColor = false
 bindLabel.Parent = screenGui
 
 local padding = Instance.new("UIPadding")
-padding.PaddingLeft = UDim.new(0, 10)
-padding.PaddingRight = UDim.new(0, 10)
-padding.PaddingTop = UDim.new(0, 6)
-padding.PaddingBottom = UDim.new(0, 6)
+padding.PaddingLeft = UDim.new(0, 12)
+padding.PaddingRight = UDim.new(0, 12)
 padding.Parent = bindLabel
 
 local corner = Instance.new("UICorner")
@@ -75,7 +108,7 @@ end
 
 local function updateBindText()
 	if isBinding then
-		bindLabel.Text = "Нажмите любую клавишу..."
+		bindLabel.Text = "Нажмите клавишу..."
 		bindLabel.TextColor3 = Color3.fromRGB(255, 210, 80)
 	elseif isRunning then
 		bindLabel.Text = "HHJ: [" .. getKeyDisplayName(currentKey) .. "]"
@@ -112,7 +145,7 @@ local function stopOverride()
 	updateBindText()
 
 	if wasOverriding then
-		UserGameSettings.RotationType = savedRotationType
+		safeSetRotationType(savedRotationType)
 	end
 
 	local char = player.Character
@@ -148,7 +181,11 @@ local function performHHJ()
 	lastUse = os.clock()
 	updateBindText()
 
-	savedRotationType = UserGameSettings.RotationType
+	if UserGameSettings then
+		pcall(function()
+			savedRotationType = UserGameSettings.RotationType
+		end)
+	end
 	savedAutoRotate = humanoid.AutoRotate
 
 	-- Шаг 1: Прыжок
@@ -165,7 +202,7 @@ local function performHHJ()
 	currentAngle = y
 
 	-- Шаг 2: Заморозка в наклоне
-	UserGameSettings.RotationType = Enum.RotationType.MovementRelative
+	safeSetRotationType(Enum.RotationType.MovementRelative)
 	humanoid.AutoRotate = false
 	isOverriding = true
 	isSpinning = false
@@ -188,7 +225,6 @@ local function performHHJ()
 	stopOverride()
 end
 
--- Одиночный RenderStepped (поверх Shiftlock)
 RunService.RenderStepped:Connect(function(dt)
 	if not isOverriding then return end
 
@@ -197,7 +233,7 @@ RunService.RenderStepped:Connect(function(dt)
 	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
 
 	if hrp and humanoid and humanoid.Health > 0 then
-		UserGameSettings.RotationType = Enum.RotationType.MovementRelative
+		safeSetRotationType(Enum.RotationType.MovementRelative)
 		humanoid.AutoRotate = false
 
 		if isSpinning then
@@ -232,3 +268,5 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		task.spawn(performHHJ)
 	end
 end)
+
+print("HHJ успешно загружен!")
